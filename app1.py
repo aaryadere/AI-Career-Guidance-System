@@ -1,8 +1,6 @@
 
 import os
 import sqlite3
-import ollama
-
 from flask import (
     Flask,
     request,
@@ -11,6 +9,9 @@ from flask import (
     url_for,
     flash
 )
+from google import genai
+
+# ================= CONFIGURATION ================= #
 
 app = Flask(__name__)
 
@@ -24,7 +25,11 @@ DATABASE = os.environ.get(
     "career_guidance.db"
 )
 
-MODEL = "tinyllama:latest"
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+GEMINI_MODEL = os.environ.get(
+    "GEMINI_MODEL",
+    "gemini-3.8-flash"
+)
 
 if os.path.dirname(DATABASE):
     os.makedirs(os.path.dirname(DATABASE), exist_ok=True)
@@ -66,7 +71,6 @@ home_page = """
 <html>
 <head>
 <title>AI Career Guidance System</title>
-
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
 <style>
@@ -155,7 +159,6 @@ button:hover {
 </head>
 
 <body>
-
 <div class="container">
 
     <h1>AI Powered Career Guidance</h1>
@@ -207,7 +210,6 @@ button:hover {
     </form>
 
 </div>
-
 </body>
 </html>
 """
@@ -234,92 +236,91 @@ def predict():
         flash("Please fill all the fields.")
         return redirect(url_for("home"))
 
+    if not GEMINI_API_KEY:
+        app.logger.error("GEMINI_API_KEY is not configured.")
+        return "AI API key is not configured. Please contact the administrator.", 503
+
     prompt = f"""
-    You are a professional career guidance assistant.
+You are a professional career guidance assistant.
 
-    Student Name: {name}
-    Age: {age}
-    Interests: {interest}
-    Skills: {skills}
+Student Name: {name}
+Age: {age}
+Interests: {interest}
+Skills: {skills}
 
-    Suggest suitable career options for this student.
+Suggest suitable career options for this student.
 
-    Include:
-    1. Best career option.
-    2. Other suitable career options.
-    3. Required skills.
-    4. Learning roadmap.
-    5. Short explanation.
+Include:
 
-    Give a clear and student-friendly answer.
-    """
+1. Best career option.
+2. Other suitable career options.
+3. Required technical and soft skills.
+4. Step-by-step learning roadmap.
+5. Useful courses and technologies.
+6. Short explanation of why these careers match the student.
+
+Give a clear, practical and student-friendly answer.
+Use simple English and properly structured headings.
+Do not guarantee jobs or salaries.
+"""
 
     try:
+        client = genai.Client(api_key=GEMINI_API_KEY)
 
-        response = ollama.chat(
-            model=MODEL,
-            messages=[
-                {
-                    "role": "user",
-                    "content": prompt
-                }
-            ]
+        response = client.models.generate_content(
+            model=GEMINI_MODEL,
+            contents=prompt
         )
 
-        career = response["message"]["content"]
+        career = (response.text or "").strip()
 
         if not career:
-            raise ValueError("AI returned an empty response.")
+            raise ValueError("Gemini returned an empty response.")
 
     except Exception:
-
-        app.logger.exception("Ollama prediction failed")
+        app.logger.exception("Gemini prediction failed")
 
         return render_template_string("""
+        <!DOCTYPE html>
         <html>
         <head>
         <title>AI Connection Error</title>
-        <style>
-        body {
-            font-family: Arial;
-            background: #141e30;
-            color: white;
-            text-align: center;
-            padding: 50px 15px;
-        }
-        .box {
-            background: #243b55;
-            padding: 30px;
-            border-radius: 15px;
-            max-width: 650px;
-            margin: auto;
-        }
-        a {
-            display: inline-block;
-            background: #0072ff;
-            color: white;
-            padding: 12px 20px;
-            text-decoration: none;
-            border-radius: 8px;
-            margin-top: 20px;
-        }
-        </style>
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
         </head>
-        <body>
-        <div class="box">
-            <h2>AI Connection Error</h2>
-            <p>Unable to generate career suggestions.</p>
-            <p>Please check whether Ollama is running and TinyLlama is available.</p>
-            <a href="/">Go Back</a>
-        </div>
+
+        <body style="
+            font-family:Arial;
+            background:#141e30;
+            color:white;
+            text-align:center;
+            padding:50px 15px;">
+
+            <div style="
+                background:#243b55;
+                padding:30px;
+                border-radius:15px;
+                max-width:650px;
+                margin:auto;">
+
+                <h2>AI Connection Error</h2>
+
+                <p>Unable to generate career suggestions.</p>
+
+                <p>Please check Gemini API configuration
+                or try again later.</p>
+
+                <a href="/" style="color:white;">Go Back</a>
+
+            </div>
         </body>
         </html>
         """, status=503)
 
+    # Save student record
+
+    conn = get_db()
+
     try:
-
-        conn = get_db()
-
         conn.execute("""
             INSERT INTO students
             (name, age, interest, skills, career)
@@ -327,19 +328,19 @@ def predict():
         """, (name, age, interest, skills, career))
 
         conn.commit()
-        conn.close()
 
     except sqlite3.Error:
-
         app.logger.exception("Database save failed")
         return "Unable to save student record.", 500
+
+    finally:
+        conn.close()
 
     return render_template_string("""
     <!DOCTYPE html>
     <html>
     <head>
     <title>Career Suggestion</title>
-
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
     <style>
@@ -386,7 +387,6 @@ def predict():
     </head>
 
     <body>
-
     <div class="box">
 
         <h1>AI Career Suggestion</h1>
@@ -400,7 +400,6 @@ def predict():
         <a href="/students">View Records</a>
 
     </div>
-
     </body>
     </html>
     """, name=name, career=career)
@@ -413,11 +412,12 @@ def students():
 
     conn = get_db()
 
-    records = conn.execute(
-        "SELECT * FROM students ORDER BY id DESC"
-    ).fetchall()
-
-    conn.close()
+    try:
+        records = conn.execute(
+            "SELECT * FROM students ORDER BY id DESC"
+        ).fetchall()
+    finally:
+        conn.close()
 
     return render_template_string("""
     <!DOCTYPE html>
@@ -508,6 +508,14 @@ def students():
         padding: 25px;
         color: black;
     }
+
+    .flash {
+        background: #d1e7dd;
+        color: #0f5132;
+        padding: 12px;
+        margin-bottom: 15px;
+        border-radius: 8px;
+    }
     </style>
     </head>
 
@@ -515,8 +523,13 @@ def students():
 
     <h1>Stored Student Records</h1>
 
-    <div class="table-container">
+    {% with messages = get_flashed_messages() %}
+    {% for message in messages %}
+        <div class="flash">{{ message }}</div>
+    {% endfor %}
+    {% endwith %}
 
+    <div class="table-container">
     <table>
 
     <tr>
@@ -538,8 +551,11 @@ def students():
         <td>{{ row['age'] }}</td>
         <td>{{ row['interest'] }}</td>
         <td>{{ row['skills'] }}</td>
+
         <td style="text-align:left; min-width:250px;">
-            <pre style="white-space:pre-wrap; font-family:Arial;">{{ row['career'] }}</pre>
+            <pre style="
+                white-space:pre-wrap;
+                font-family:Arial;">{{ row['career'] }}</pre>
         </td>
 
         <td>
@@ -553,7 +569,8 @@ def students():
             <form class="delete-form"
             method="POST"
             action="/delete/{{ row['id'] }}"
-            onsubmit="return confirm('Are you sure you want to delete this record?');">
+            onsubmit="return confirm(
+            'Are you sure you want to delete this record?');">
 
                 <button class="delete-btn" type="submit">
                     Delete
@@ -574,7 +591,6 @@ def students():
     {% endfor %}
 
     </table>
-
     </div>
 
     <center>
@@ -593,12 +609,13 @@ def update(id):
 
     conn = get_db()
 
-    student = conn.execute(
-        "SELECT * FROM students WHERE id=?",
-        (id,)
-    ).fetchone()
-
-    conn.close()
+    try:
+        student = conn.execute(
+            "SELECT * FROM students WHERE id=?",
+            (id,)
+        ).fetchone()
+    finally:
+        conn.close()
 
     if student is None:
         return "Student record not found.", 404
@@ -609,7 +626,6 @@ def update(id):
 
     <head>
     <title>Update Student</title>
-
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
     <style>
@@ -665,7 +681,6 @@ def update(id):
         font-weight: bold;
     }
     </style>
-
     </head>
 
     <body>
@@ -674,7 +689,8 @@ def update(id):
 
         <h1>Update Student Record</h1>
 
-        <form method="POST" action="/update_data/{{ student['id'] }}">
+        <form method="POST"
+        action="/update_data/{{ student['id'] }}">
 
             <label>Name</label>
             <input type="text"
@@ -728,23 +744,29 @@ def update_data(id):
 
     conn = get_db()
 
-    existing = conn.execute(
-        "SELECT id FROM students WHERE id=?",
-        (id,)
-    ).fetchone()
+    try:
+        existing = conn.execute(
+            "SELECT id FROM students WHERE id=?",
+            (id,)
+        ).fetchone()
 
-    if existing is None:
+        if existing is None:
+            return "Student record not found.", 404
+
+        conn.execute("""
+            UPDATE students
+            SET name=?, age=?, interest=?, skills=?
+            WHERE id=?
+        """, (name, age, interest, skills, id))
+
+        conn.commit()
+
+    except sqlite3.Error:
+        app.logger.exception("Database update failed")
+        return "Unable to update student record.", 500
+
+    finally:
         conn.close()
-        return "Student record not found.", 404
-
-    conn.execute("""
-        UPDATE students
-        SET name=?, age=?, interest=?, skills=?
-        WHERE id=?
-    """, (name, age, interest, skills, id))
-
-    conn.commit()
-    conn.close()
 
     flash("Student record updated successfully!")
 
@@ -758,17 +780,31 @@ def delete(id):
 
     conn = get_db()
 
-    conn.execute(
-        "DELETE FROM students WHERE id=?",
-        (id,)
-    )
+    try:
+        conn.execute(
+            "DELETE FROM students WHERE id=?",
+            (id,)
+        )
 
-    conn.commit()
-    conn.close()
+        conn.commit()
+
+    except sqlite3.Error:
+        app.logger.exception("Database delete failed")
+        return "Unable to delete student record.", 500
+
+    finally:
+        conn.close()
 
     flash("Student record deleted successfully!")
 
     return redirect(url_for("students"))
+
+
+# ================= HEALTH CHECK ================= #
+
+@app.route("/health")
+def health():
+    return {"status": "healthy"}, 200
 
 
 # ================= MAIN ================= #
