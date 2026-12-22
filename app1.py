@@ -1,19 +1,39 @@
 
-from flask import Flask, request, render_template_string, redirect, url_for, flash
+import os
 import sqlite3
 import ollama
 
-app = Flask(__name__)
-app.secret_key = "career_guidance_secret_key"
+from flask import (
+    Flask,
+    request,
+    render_template_string,
+    redirect,
+    url_for,
+    flash
+)
 
-DATABASE = "career_guidance.db"
+app = Flask(__name__)
+
+app.secret_key = os.environ.get(
+    "SECRET_KEY",
+    "career_guidance_secret_key"
+)
+
+DATABASE = os.environ.get(
+    "DATABASE_PATH",
+    "career_guidance.db"
+)
+
 MODEL = "tinyllama:latest"
+
+if os.path.dirname(DATABASE):
+    os.makedirs(os.path.dirname(DATABASE), exist_ok=True)
 
 
 # ================= DATABASE ================= #
 
 def get_db():
-    conn = sqlite3.connect(DATABASE, timeout=10)
+    conn = sqlite3.connect(DATABASE, timeout=30)
     conn.row_factory = sqlite3.Row
     return conn
 
@@ -46,6 +66,8 @@ home_page = """
 <html>
 <head>
 <title>AI Career Guidance System</title>
+
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
 
 <style>
 * {
@@ -249,7 +271,7 @@ def predict():
         if not career:
             raise ValueError("AI returned an empty response.")
 
-    except Exception as e:
+    except Exception:
 
         app.logger.exception("Ollama prediction failed")
 
@@ -317,6 +339,8 @@ def predict():
     <html>
     <head>
     <title>Career Suggestion</title>
+
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
     <style>
     body {
@@ -400,6 +424,8 @@ def students():
     <html>
     <head>
     <title>Stored Student Records</title>
+
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
 
     <style>
     body {
@@ -584,6 +610,8 @@ def update(id):
     <head>
     <title>Update Student</title>
 
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
     <style>
     body {
         font-family: Arial;
@@ -748,8 +776,7 @@ def delete(id):
 if __name__ == "__main__":
 
     app.run(
-        host="127.0.0.1",
-        port=5000,
-        debug=True,
-        use_reloader=False
+        host="0.0.0.0",
+        port=int(os.environ.get("PORT", 5000)),
+        debug=False
     )
