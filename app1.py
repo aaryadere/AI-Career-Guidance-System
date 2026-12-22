@@ -1,6 +1,6 @@
-
 import os
 import sqlite3
+
 from flask import (
     Flask,
     request,
@@ -9,6 +9,7 @@ from flask import (
     url_for,
     flash
 )
+
 from google import genai
 
 # ================= CONFIGURATION ================= #
@@ -26,10 +27,11 @@ DATABASE = os.environ.get(
 )
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
-GEMINI_MODEL = os.environ.get(
-    "GEMINI_MODEL",
-    "gemini-3.8-flash"
-)
+
+GEMINI_MODELS = [
+    os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite"),
+    "gemini-3.1-flash-lite"
+]
 
 if os.path.dirname(DATABASE):
     os.makedirs(os.path.dirname(DATABASE), exist_ok=True)
@@ -62,6 +64,50 @@ def init_db():
 
 
 init_db()
+
+
+# ================= GEMINI AI ================= #
+
+def generate_career_suggestion(prompt):
+
+    if not GEMINI_API_KEY:
+        raise ValueError("GEMINI_API_KEY is missing.")
+
+    client = genai.Client(api_key=GEMINI_API_KEY)
+
+    errors = []
+
+    for model in dict.fromkeys(GEMINI_MODELS):
+
+        try:
+            app.logger.info("Trying Gemini model: %s", model)
+
+            response = client.models.generate_content(
+                model=model,
+                contents=prompt
+            )
+
+            result = (response.text or "").strip()
+
+            if result:
+                app.logger.info(
+                    "Career suggestion generated using %s",
+                    model
+                )
+                return result
+
+            errors.append(f"{model}: Empty response")
+
+        except Exception as error:
+            app.logger.exception(
+                "Gemini model %s failed",
+                model
+            )
+            errors.append(f"{model}: {str(error)}")
+
+    raise RuntimeError(
+        "All Gemini models failed. " + " | ".join(errors)
+    )
 
 
 # ================= HOME PAGE ================= #
@@ -175,27 +221,18 @@ button:hover {
 
     <form method="POST" action="/predict">
 
-        <input type="text"
-        name="name"
-        placeholder="Enter Your Name"
-        required>
+        <input type="text" name="name"
+        placeholder="Enter Your Name" required>
 
-        <input type="number"
-        name="age"
+        <input type="number" name="age"
         placeholder="Enter Your Age"
-        min="1"
-        max="100"
-        required>
+        min="1" max="100" required>
 
-        <textarea name="interest"
-        rows="3"
-        placeholder="Enter Your Interests"
-        required></textarea>
+        <textarea name="interest" rows="3"
+        placeholder="Enter Your Interests" required></textarea>
 
-        <textarea name="skills"
-        rows="3"
-        placeholder="Enter Your Skills"
-        required></textarea>
+        <textarea name="skills" rows="3"
+        placeholder="Enter Your Skills" required></textarea>
 
         <button type="submit">
             Get AI Career Suggestion
@@ -236,9 +273,16 @@ def predict():
         flash("Please fill all the fields.")
         return redirect(url_for("home"))
 
-    if not GEMINI_API_KEY:
-        app.logger.error("GEMINI_API_KEY is not configured.")
-        return "AI API key is not configured. Please contact the administrator.", 503
+    try:
+        age_value = int(age)
+
+        if age_value < 1 or age_value > 100:
+            flash("Please enter a valid age.")
+            return redirect(url_for("home"))
+
+    except ValueError:
+        flash("Please enter a valid age.")
+        return redirect(url_for("home"))
 
     prompt = f"""
 You are a professional career guidance assistant.
@@ -257,7 +301,7 @@ Include:
 3. Required technical and soft skills.
 4. Step-by-step learning roadmap.
 5. Useful courses and technologies.
-6. Short explanation of why these careers match the student.
+6. Explanation of why these careers match the student.
 
 Give a clear, practical and student-friendly answer.
 Use simple English and properly structured headings.
@@ -265,27 +309,18 @@ Do not guarantee jobs or salaries.
 """
 
     try:
-        client = genai.Client(api_key=GEMINI_API_KEY)
-
-        response = client.models.generate_content(
-            model=GEMINI_MODEL,
-            contents=prompt
-        )
-
-        career = (response.text or "").strip()
-
-        if not career:
-            raise ValueError("Gemini returned an empty response.")
+        career = generate_career_suggestion(prompt)
 
     except Exception:
-        app.logger.exception("Gemini prediction failed")
+        app.logger.exception("Career suggestion generation failed")
 
         return render_template_string("""
         <!DOCTYPE html>
         <html>
         <head>
         <title>AI Connection Error</title>
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <meta name="viewport"
+        content="width=device-width, initial-scale=1.0">
         </head>
 
         <body style="
@@ -306,8 +341,8 @@ Do not guarantee jobs or salaries.
 
                 <p>Unable to generate career suggestions.</p>
 
-                <p>Please check Gemini API configuration
-                or try again later.</p>
+                <p>AI service is temporarily unavailable.
+                Please try again later.</p>
 
                 <a href="/" style="color:white;">Go Back</a>
 
@@ -341,7 +376,8 @@ Do not guarantee jobs or salaries.
     <html>
     <head>
     <title>Career Suggestion</title>
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport"
+    content="width=device-width, initial-scale=1.0">
 
     <style>
     body {
@@ -424,8 +460,8 @@ def students():
     <html>
     <head>
     <title>Stored Student Records</title>
-
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport"
+    content="width=device-width, initial-scale=1.0">
 
     <style>
     body {
@@ -623,10 +659,10 @@ def update(id):
     return render_template_string("""
     <!DOCTYPE html>
     <html>
-
     <head>
     <title>Update Student</title>
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport"
+    content="width=device-width, initial-scale=1.0">
 
     <style>
     body {
@@ -742,6 +778,15 @@ def update_data(id):
     if not all([name, age, interest, skills]):
         return "All fields are required.", 400
 
+    try:
+        age_value = int(age)
+
+        if age_value < 1 or age_value > 100:
+            return "Please enter a valid age.", 400
+
+    except ValueError:
+        return "Please enter a valid age.", 400
+
     conn = get_db()
 
     try:
@@ -781,12 +826,15 @@ def delete(id):
     conn = get_db()
 
     try:
-        conn.execute(
+        cursor = conn.execute(
             "DELETE FROM students WHERE id=?",
             (id,)
         )
 
         conn.commit()
+
+        if cursor.rowcount == 0:
+            return "Student record not found.", 404
 
     except sqlite3.Error:
         app.logger.exception("Database delete failed")
