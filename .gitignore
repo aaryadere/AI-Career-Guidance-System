@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+career_guidance.db
+.venv/
+venv/
+.env
